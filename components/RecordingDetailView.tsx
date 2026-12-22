@@ -55,6 +55,7 @@ import type {
   Bookmark,
   ChecklistItem,
   LectureSession,
+  NoteSnapshot,
   ReferenceDocument,
   SessionAudio,
   SlideImage,
@@ -70,6 +71,16 @@ const MAX_MERGE_FILES = 8;
 
 function isPdfFile(file: File): boolean {
   return file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+}
+
+function toNoteSnapshot(result: AiResult, reason: NoteSnapshot["reason"]): NoteSnapshot {
+  return {
+    summary: result.summary,
+    lectureNote: result.lectureNote,
+    checklist: result.checklist,
+    savedAt: Date.now(),
+    reason,
+  };
 }
 
 function toStoredReferenceFile(
@@ -179,6 +190,9 @@ export function RecordingDetailView({
   // The reference files kept in Blob storage for re-analysis (see
   // StoredReferenceFile) — every "자료 추가해서 다시 분석" uses them again.
   const [referenceFiles, setReferenceFiles] = useState<StoredReferenceFile[]>([]);
+  // "↩ 직전 노트로 되돌리기": the note before the last re-analysis or
+  // deep-dive save (one slot, see NoteSnapshot).
+  const [previousNote, setPreviousNote] = useState<NoteSnapshot | undefined>(undefined);
   // The in-memory documents picked for the first analysis. Up to
   // MAX_REFERENCE_DOCUMENTS (see ReferenceDocDropzone) for this session.
   const [referenceDocs, setReferenceDocs] = useState<ReferenceDocument[]>([]);
@@ -272,6 +286,7 @@ export function RecordingDetailView({
         session.referenceFileNames ?? (legacySession.referenceFileName ? [legacySession.referenceFileName] : []),
       );
       setReferenceFiles(session.referenceFiles ?? []);
+      setPreviousNote(session.previousNote);
       setAiResult(session.aiResult);
       setHydrated(true);
     });
@@ -329,6 +344,7 @@ export function RecordingDetailView({
       referenceFileNames,
       referenceFiles,
       aiResult,
+      ...(previousNote ? { previousNote } : {}),
       ...overrides,
     }),
     [
@@ -346,6 +362,7 @@ export function RecordingDetailView({
       referenceFileNames,
       referenceFiles,
       aiResult,
+      previousNote,
     ],
   );
 
@@ -868,8 +885,10 @@ export function RecordingDetailView({
         // comes back word-for-word keeps its ✓. The note is now Gemini's, so
         // any OpenAI marker from an earlier analysis no longer applies.
         let nextAiResult: AiResult | null = null;
+        let replacedNote: NoteSnapshot | null = null;
         setAiResult((current) => {
           if (!current) return current;
+          replacedNote = toNoteSnapshot(current, "reanalysis");
           const doneByText = new Map(current.checklist.map((item) => [item.text, item.done]));
           const merged: AiResult = {
             ...current,
@@ -893,12 +912,17 @@ export function RecordingDetailView({
           return nextReferenceNames;
         });
         if (nextReferenceFiles) setReferenceFiles(nextReferenceFiles);
+        // The note just replaced becomes the one "직전 노트" slot — only now,
+        // after success; a failed run leaves both the note and the slot alone.
+        const backup = replacedNote as NoteSnapshot | null;
+        if (backup) setPreviousNote(backup);
 
         await saveSession(
           latestSnapshotRef.current({
             aiResult: nextAiResult,
             referenceFileNames: nextReferenceNames,
             ...(nextReferenceFiles ? { referenceFiles: nextReferenceFiles } : {}),
+            ...(backup ? { previousNote: backup } : {}),
           }),
         );
         onSessionSaved();
@@ -1101,6 +1125,54 @@ export function RecordingDetailView({
     },
     [buildSessionSnapshot, onSessionSaved],
   );
+
+  // "AI 심화 탐구" blocks saved into the note: the note before them goes into
+  // the "직전 노트" slot, and the result is saved right away.
+  const applyDeepDiveNow = useCallback(
+    async (nextLectureNote: string) => {
+      let nextAiResult: AiResult | null = null;
+      let backup: NoteSnapshot | null = null;
+      // setAiResult's updater runs synchronously (see saveLectureNoteNow).
+      setAiResult((current) => {
+        if (!current) return current;
+        backup = toNoteSnapshot(current, "deepDive");
+        nextAiResult = { ...current, lectureNote: nextLectureNote };
+        return nextAiResult;
+      });
+      const saved = nextAiResult as AiResult | null;
+      const replaced = backup as NoteSnapshot | null;
+      if (!saved || !replaced) return;
+      setPreviousNote(replaced);
+      await saveSession(latestSnapshotRef.current({ aiResult: saved, previousNote: replaced }));
+      onSessionSaved();
+      await pushLocalSessions().catch(() => {});
+    },
+    [onSessionSaved],
+  );
+
+  // "↩ 직전 노트로 되돌리기": swaps the current note (summary, note,
+  // checklist) with the kept one, so pressing it again comes back. The
+  // transcript, reference files and everything else stay as they are.
+  const revertToPreviousNote = useCallback(async () => {
+    const kept = previousNote;
+    if (!kept) return;
+    let nextAiResult: AiResult | null = null;
+    let swapped: NoteSnapshot | null = null;
+    setAiResult((current) => {
+      if (!current) return current;
+      swapped = toNoteSnapshot(current, "revert");
+      nextAiResult = { ...current, summary: kept.summary, lectureNote: kept.lectureNote, checklist: kept.checklist };
+      return nextAiResult;
+    });
+    const restored = nextAiResult as AiResult | null;
+    const backup = swapped as NoteSnapshot | null;
+    if (!restored || !backup) return;
+    setPreviousNote(backup);
+    await saveSession(latestSnapshotRef.current({ aiResult: restored, previousNote: backup }));
+    onSessionSaved();
+    showSyncToast("✓ 직전 노트로 되돌렸습니다. 한 번 더 누르면 방금 노트로 돌아가요.", 4000);
+    await pushLocalSessions().catch(() => {});
+  }, [previousNote, onSessionSaved, showSyncToast]);
 
   const updateTranscript = useCallback((nextTranscript: TranscriptSegment[]) => {
     setAiResult((current) => (current ? { ...current, transcript: nextTranscript } : current));
@@ -1340,6 +1412,9 @@ export function RecordingDetailView({
           onUpdateChecklist={updateChecklist}
           onUpdateLectureNote={updateLectureNote}
           onSaveLectureNoteNow={saveLectureNoteNow}
+          onApplyDeepDive={applyDeepDiveNow}
+          previousNote={previousNote}
+          onRevertToPreviousNote={revertToPreviousNote}
           onUpdateTranscript={updateTranscript}
           onReplaceAll={replaceAllNow}
           onSegmentCommitted={handleSegmentCommitted}

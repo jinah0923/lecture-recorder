@@ -18,9 +18,25 @@ import { toNotionPasteMarkdown } from "@/lib/noteBlocks";
 import { renderMarkdown } from "@/lib/markdown";
 import { buildSlideThumbnails } from "@/lib/pdfSlides";
 import type { ReplaceAllRequest, ReplaceAllResult } from "@/lib/transcriptReplace";
-import type { AiResult, ChecklistItem, DraftBlock, TranscriptSegment } from "@/lib/types";
+import type { AiResult, ChecklistItem, DraftBlock, NoteSnapshot, TranscriptSegment } from "@/lib/types";
 
 type AttachedImage = { file: File; previewUrl: string };
+
+const SNAPSHOT_REASON_LABELS: Record<NoteSnapshot["reason"], string> = {
+  reanalysis: "재분석 전",
+  deepDive: "AI 심화 탐구 반영 전",
+  revert: "되돌리기 전",
+};
+
+// e.g. "12월 6일 02:30 (재분석 전) 노트로 되돌릴까요? …"
+function describeRevertPrompt(snapshot: NoteSnapshot): string {
+  const at = new Date(snapshot.savedAt);
+  const when = `${at.getMonth() + 1}월 ${at.getDate()}일 ${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+  return (
+    `${when} (${SNAPSHOT_REASON_LABELS[snapshot.reason]}) 노트로 되돌릴까요?\n` +
+    "지금 노트는 백업으로 보관되어 다시 되돌릴 수 있습니다. 스크립트와 참고 자료는 바뀌지 않아요."
+  );
+}
 
 type ReviewPanelProps = {
   title: string;
@@ -35,6 +51,12 @@ type ReviewPanelProps = {
    * a navigate-away" treatment RecordingDetailView already gives a finished
    * analysis job. */
   onSaveLectureNoteNow: (nextLectureNote: string) => Promise<void>;
+  /** "AI 심화 탐구" blocks saved into the note — keeps the note before them as the "직전 노트". */
+  onApplyDeepDive?: (nextLectureNote: string) => Promise<void>;
+  /** The kept "직전 노트" (one slot); the revert button shows only when it exists. */
+  previousNote?: NoteSnapshot;
+  /** "↩ 직전 노트로 되돌리기": swaps the current note with previousNote. */
+  onRevertToPreviousNote?: () => Promise<void>;
   onUpdateTranscript: (nextTranscript: TranscriptSegment[]) => void;
   /** The script's "모두 바꾸기" (optionally in the note too): persists immediately, returns its undo. */
   onReplaceAll?: (request: ReplaceAllRequest) => Promise<ReplaceAllResult>;
@@ -147,6 +169,9 @@ export function ReviewPanel({
   onUpdateChecklist,
   onUpdateLectureNote,
   onSaveLectureNoteNow,
+  onApplyDeepDive,
+  previousNote,
+  onRevertToPreviousNote,
   onUpdateTranscript,
   onReplaceAll,
   onSegmentCommitted,
@@ -400,7 +425,8 @@ export function ReviewPanel({
 
   function handleSaveDraftBlocks() {
     const merged = mergeConfirmedBlocks(aiResult.lectureNote, draftBlocks);
-    onUpdateLectureNote(merged);
+    if (onApplyDeepDive) void onApplyDeepDive(merged);
+    else onUpdateLectureNote(merged);
     setDraftBlocks([]);
     setShowModal(false);
   }
@@ -499,6 +525,19 @@ export function ReviewPanel({
                 className="rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-700 transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-300 dark:hover:bg-indigo-900/50"
               >
                 📄 자료 추가해서 다시 분석
+              </button>
+            )}
+            {previousNote && onRevertToPreviousNote && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (window.confirm(describeRevertPrompt(previousNote))) void onRevertToPreviousNote();
+                }}
+                disabled={!!mergeProgress || isEditingNote}
+                title="재분석이나 AI 심화 탐구 반영 전의 노트로 되돌립니다. 지금 노트는 보관되어 다시 돌아올 수 있어요."
+                className="rounded-full border border-slate-200 px-3 py-1 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              >
+                ↩ 직전 노트로 되돌리기
               </button>
             )}
           </div>

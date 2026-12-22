@@ -109,6 +109,20 @@ export type UserApprovedFallbackReason = "policy" | "error";
 // Persisted shape — pure text/number metadata only. The audio itself lives on
 // the user's device (downloaded on recording, or already local for uploads);
 // audioFileName is the filename to look for when re-attaching it.
+// The note as it was right before a re-analysis or an "AI 심화 탐구" save
+// replaced it — one slot per lecture ("↩ 직전 노트로 되돌리기"). Reverting
+// swaps it with the current note, so pressing again comes back. The
+// transcript and reference files are never part of it.
+export type NoteSnapshot = {
+  summary: string;
+  lectureNote: string;
+  checklist: ChecklistItem[];
+  // When it stopped being the current note.
+  savedAt: number;
+  // What replaced it: a re-analysis, a deep-dive save, or a revert (swap).
+  reason: "reanalysis" | "deepDive" | "revert";
+};
+
 export type LectureSession = {
   id: string;
   title: string;
@@ -125,6 +139,7 @@ export type LectureSession = {
   // only have referenceFileNames.
   referenceFiles?: StoredReferenceFile[];
   aiResult: AiResult | null;
+  previousNote?: NoteSnapshot;
   // Soft-delete marker (epoch ms) — null/undefined means active. A session
   // moved to trash stays a full row in IndexedDB/Redis (see lib/db.ts,
   // app/api/sync/route.ts) rather than being removed outright, specifically
