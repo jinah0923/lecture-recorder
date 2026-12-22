@@ -31,6 +31,19 @@ export async function uploadFileToBlob(
   return { url: result.url, fileName, mimeType: result.contentType || mimeType };
 }
 
+// Slide thumbnails go to the analysis routes as one JSON file in Blob rather
+// than inline in the request body, which a long slide deck pushed past
+// Vercel's 4.5MB cap (HTTP 413). The server reads and deletes it (see
+// lib/slideThumbnailsBlob.ts). null when there are no slides.
+export async function uploadSlideThumbnails(
+  slides: Array<{ page: number; dataUrl: string }>,
+  onProgress?: (fraction: number) => void,
+): Promise<UploadedBlobRef | null> {
+  if (slides.length === 0) return null;
+  const file = new Blob([JSON.stringify(slides)], { type: "application/json" });
+  return uploadFileToBlob(file, "slide-thumbnails.json", "application/json", onProgress);
+}
+
 // "AI 심화 탐구" image attachments (see components/ReviewPanel.tsx) reuse
 // uploadFileToBlob above (private access — this project's Blob store was
 // provisioned private-only and rejects access:"public" uploads outright).

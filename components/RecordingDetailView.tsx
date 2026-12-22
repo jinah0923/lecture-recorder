@@ -41,7 +41,7 @@ import {
 } from "@/lib/db";
 import { formatDateTime, formatFileSize } from "@/lib/format";
 import type { UploadedBlobRef } from "@/lib/blobUpload";
-import { purgeSessionBlobs, uploadFileToBlob } from "@/lib/blobUpload";
+import { purgeSessionBlobs, uploadFileToBlob, uploadSlideThumbnails } from "@/lib/blobUpload";
 import type { StoredMergeJob } from "@/lib/analysisJob";
 import { buildSlideThumbnails, extractPdfSlides, extractPdfText } from "@/lib/pdfSlides";
 import { toFriendlyErrorMessage } from "@/lib/friendlyErrors";
@@ -738,16 +738,25 @@ export function RecordingDetailView({
           if (replaced.length > 0) void purgeSessionBlobs([], replaced.map((file) => file.url));
         }
         const slideThumbnails = slideImages.length > 0 ? await buildSlideThumbnails(slideImages) : [];
+        if (slideThumbnails.length > 0) setAnalyzeProgress("슬라이드 이미지 업로드 중...");
+        const slideThumbnailsBlob = await uploadSlideThumbnails(slideThumbnails);
         setAnalyzeProgress("서버 분석 요청 중...");
-        jobId = await startAnalysisJob("gemini", {
-          sessionId,
-          audioBlob,
-          audioChunks,
-          referenceBlobs,
-          bookmarks,
-          keywords,
-          slideThumbnails,
-        });
+        try {
+          jobId = await startAnalysisJob("gemini", {
+            sessionId,
+            audioBlob,
+            audioChunks,
+            referenceBlobs,
+            bookmarks,
+            keywords,
+            slideThumbnailsBlob,
+          });
+        } catch (error) {
+          // The server deletes the slide file once it reads it; a request
+          // that never got there leaves it behind.
+          if (slideThumbnailsBlob) void purgeSessionBlobs([], [slideThumbnailsBlob.url]);
+          throw error;
+        }
       }
       // Persisted before polling starts, not after — if the tab gets
       // backgrounded or closed between these two lines, the job is still
@@ -994,17 +1003,26 @@ export function RecordingDetailView({
         (slide) => !removedRanges.some((range) => slide.page >= range.start && slide.page <= range.end),
       );
       const slideThumbnails = !scriptOnly && runSlides.length > 0 ? await buildSlideThumbnails(runSlides) : [];
+      if (slideThumbnails.length > 0) setMergeProgress("슬라이드 이미지 업로드 중...");
+      const slideThumbnailsBlob = await uploadSlideThumbnails(slideThumbnails);
 
       setMergeProgress(scriptOnly ? SCRIPT_ONLY_PROGRESS_TEXT : MERGE_PROGRESS_TEXT);
-      const jobId = await startMergeMaterialJob({
-        sessionId,
-        referenceBlobs: runFiles.map(toBlobRef),
-        slideThumbnails,
-        keywords,
-        bookmarks,
-        transcript: aiResult.transcript,
-        ...(scriptOnly ? { scriptOnly: true } : {}),
-      });
+      let jobId: string;
+      try {
+        jobId = await startMergeMaterialJob({
+          sessionId,
+          referenceBlobs: runFiles.map(toBlobRef),
+          slideThumbnailsBlob,
+          keywords,
+          bookmarks,
+          transcript: aiResult.transcript,
+          ...(scriptOnly ? { scriptOnly: true } : {}),
+        });
+      } catch (error) {
+        // Deleted by the server once read; left behind if it never got there.
+        if (slideThumbnailsBlob) void purgeSessionBlobs([], [slideThumbnailsBlob.url]);
+        throw error;
+      }
       const job: StoredMergeJob = {
         jobId,
         fileNames: runFiles.map((file) => file.fileName),

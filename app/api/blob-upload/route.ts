@@ -25,7 +25,8 @@ export async function POST(request: Request): Promise<NextResponse> {
       body,
       request,
       onBeforeGenerateToken: async () => ({
-        allowedContentTypes: ["audio/*", "application/pdf", "text/plain", "image/*"],
+        // application/json: the slide-thumbnail bundle (lib/slideThumbnailsBlob.ts).
+        allowedContentTypes: ["audio/*", "application/pdf", "text/plain", "image/*", "application/json"],
         addRandomSuffix: true,
         maximumSizeInBytes: MAX_UPLOAD_BYTES,
       }),

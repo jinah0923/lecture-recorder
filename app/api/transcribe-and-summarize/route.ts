@@ -42,6 +42,7 @@ import type { IncomingSlideThumbnail } from "@/lib/geminiAnalysis";
 import { callSttWorker } from "@/lib/geminiStt";
 import type { RawSttResponse } from "@/lib/geminiStt";
 import { isRedisConfigured } from "@/lib/redis";
+import { readSlideThumbnails } from "@/lib/slideThumbnailsBlob";
 
 // Node.js, not Edge — this route now talks to Redis via ioredis (see
 // lib/redis.ts) for job tracking, and ioredis needs a real TCP socket
@@ -110,6 +111,10 @@ type AnalyzeRequestBody = {
   referenceBlobs?: unknown;
   bookmarks?: unknown;
   keywords?: unknown;
+  // Slide images: a JSON file in Blob (lib/slideThumbnailsBlob.ts) — inline
+  // they could push this body past Vercel's 4.5MB cap (HTTP 413).
+  // slideThumbnails only from a page loaded before that change.
+  slideThumbnailsBlob?: unknown;
   slideThumbnails?: unknown;
   // Present instead of audioBlob for long recordings the browser split up
   // (see lib/audioChunking.ts). startMs is each piece's offset into the
@@ -540,12 +545,13 @@ export async function POST(request: Request) {
   const keywords: string[] = Array.isArray(body.keywords)
     ? body.keywords.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
     : [];
-  const slideThumbnails: IncomingSlideThumbnail[] = Array.isArray(body.slideThumbnails)
-    ? body.slideThumbnails.filter(
-        (item): item is IncomingSlideThumbnail =>
-          item && typeof item.page === "number" && typeof item.dataUrl === "string",
-      )
-    : [];
+  let slideThumbnails: IncomingSlideThumbnail[];
+  try {
+    slideThumbnails = await readSlideThumbnails(body);
+  } catch (error) {
+    console.error("[transcribe-and-summarize] reading slide thumbnails failed", { sessionId, error });
+    return NextResponse.json({ error: "슬라이드 이미지를 읽지 못했습니다. 다시 시도해주세요." }, { status: 400 });
+  }
 
   const jobId = crypto.randomUUID();
   await writeJobRecord(jobId, { status: "processing", createdAt: Date.now() });

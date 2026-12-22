@@ -43,7 +43,9 @@ export type AnalyzeRequestPayload = {
   referenceBlobs: BlobRefPayload[];
   bookmarks: unknown[];
   keywords: string[];
-  slideThumbnails: unknown[];
+  // Slide images as one JSON file in Blob (uploadSlideThumbnails) — inline
+  // in this body they could exceed Vercel's 4.5MB cap (HTTP 413).
+  slideThumbnailsBlob: BlobRefPayload | null;
 };
 
 // The OpenAI engine's request (app/api/transcribe-openai): reference PDFs
@@ -190,7 +192,8 @@ export async function startAnalysisJob(
 export type MergeMaterialPayload = {
   sessionId: string;
   referenceBlobs: BlobRefPayload[];
-  slideThumbnails: unknown[];
+  // See AnalyzeRequestPayload.slideThumbnailsBlob.
+  slideThumbnailsBlob: BlobRefPayload | null;
   keywords: string[];
   bookmarks: unknown[];
   transcript: TranscriptSegment[];

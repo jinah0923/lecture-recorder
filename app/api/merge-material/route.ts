@@ -22,6 +22,7 @@ import {
 } from "@/lib/geminiAnalysis";
 import type { IncomingSlideThumbnail } from "@/lib/geminiAnalysis";
 import { getRedisClient, isRedisConfigured } from "@/lib/redis";
+import { readSlideThumbnails } from "@/lib/slideThumbnailsBlob";
 import { getSessions } from "@/lib/syncStore";
 import type { BlockedChunkNotice, TranscriptSegment } from "@/lib/types";
 
@@ -57,6 +58,9 @@ const MAX_SLIDE_THUMBNAILS = 120;
 type MergeRequestBody = {
   sessionId?: unknown;
   referenceBlobs?: unknown;
+  // Slide images: a JSON file in Blob (lib/slideThumbnailsBlob.ts); inline
+  // slideThumbnails only from a page loaded before that change.
+  slideThumbnailsBlob?: unknown;
   slideThumbnails?: unknown;
   keywords?: unknown;
   bookmarks?: unknown;
@@ -174,12 +178,15 @@ export async function POST(request: Request) {
   }
 
   // Script-only means text only — earlier slides aren't sent back in either.
-  const slideThumbnails: IncomingSlideThumbnail[] = !scriptOnly && Array.isArray(body.slideThumbnails)
-    ? body.slideThumbnails.filter(
-        (item): item is IncomingSlideThumbnail =>
-          !!item && typeof item.page === "number" && typeof item.dataUrl === "string",
-      )
-    : [];
+  let slideThumbnails: IncomingSlideThumbnail[] = [];
+  if (!scriptOnly) {
+    try {
+      slideThumbnails = await readSlideThumbnails(body);
+    } catch (error) {
+      console.error("[merge-material] reading slide thumbnails failed", { sessionId, error });
+      return NextResponse.json({ error: "슬라이드 이미지를 읽지 못했습니다. 다시 시도해주세요." }, { status: 400 });
+    }
+  }
   if (slideThumbnails.length > MAX_SLIDE_THUMBNAILS) {
     return NextResponse.json({ error: `슬라이드는 최대 ${MAX_SLIDE_THUMBNAILS}장까지만 참고할 수 있습니다.` }, { status: 400 });
   }
