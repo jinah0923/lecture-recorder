@@ -28,6 +28,23 @@ export type ReferenceDocument = {
   blob: Blob;
 };
 
+// A reference document kept for good in Vercel Blob (private) so every later
+// "자료 추가해서 다시 분석" uses it again without the user re-uploading it —
+// the server re-reads it from `url` and hands it to the AI each time (Gemini's
+// own file copies expire after 48 hours, the blob doesn't). Deleted when the
+// user removes it from a re-analysis or the session is permanently deleted.
+export type StoredReferenceFile = {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  url: string;
+  uploadedAt: number;
+  // The global slide numbers (slideImages' `page`) this PDF's pages were
+  // given, when known — so removing the file also stops sending its slides.
+  slidePages?: { start: number; end: number };
+};
+
 // A single PDF reference-doc page, rendered client-side to an image.
 // Persisted separately from LectureSession (its own IndexedDB store, keyed
 // by sessionId) since it's meaningfully larger than the rest of a session's
@@ -104,6 +121,9 @@ export type LectureSession = {
   bookmarks: Bookmark[];
   keywords: string[];
   referenceFileNames: string[];
+  // Absent on sessions analyzed before reference files were kept — those
+  // only have referenceFileNames.
+  referenceFiles?: StoredReferenceFile[];
   aiResult: AiResult | null;
   // Soft-delete marker (epoch ms) — null/undefined means active. A session
   // moved to trash stays a full row in IndexedDB/Redis (see lib/db.ts,

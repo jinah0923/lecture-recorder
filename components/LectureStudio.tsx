@@ -32,6 +32,11 @@ function blobCleanupTexts(sessions: Array<LectureSession | null>): string[] {
   return sessions.flatMap((session) => (session?.aiResult ? [session.aiResult.lectureNote, session.aiResult.summary] : []));
 }
 
+// The sessions' stored reference files (kept in Blob for re-analysis).
+function blobCleanupUrls(sessions: Array<LectureSession | null>): string[] {
+  return sessions.flatMap((session) => (session?.referenceFiles ?? []).map((file) => file.url));
+}
+
 type Screen =
   | { kind: "albums" }
   | { kind: "category"; category: string }
@@ -290,7 +295,7 @@ export function LectureStudio() {
     // retention never actually renders in the trash list, rather than
     // waiting for someone to notice and clean it up manually.
     purgeExpiredTrash().then((purged) => {
-      if (purged.length > 0) void purgeSessionBlobs(blobCleanupTexts(purged));
+      if (purged.length > 0) void purgeSessionBlobs(blobCleanupTexts(purged), blobCleanupUrls(purged));
       Promise.all([loadCategories(), listSessions(), listDeletedSessions(), listAllChecklistItems()]).then(
         ([savedCategories, sessionList, trashList, checklist]) => {
           if (savedCategories.length > 0) {
@@ -395,7 +400,7 @@ export function LectureStudio() {
   async function handlePermanentDeleteSession(id: string) {
     if (!window.confirm("이 녹음을 영구적으로 삭제할까요? 이 작업은 되돌릴 수 없습니다.")) return;
     const removed = await permanentlyDeleteSession(id);
-    if (removed) void purgeSessionBlobs(blobCleanupTexts([removed]));
+    if (removed) void purgeSessionBlobs(blobCleanupTexts([removed]), blobCleanupUrls([removed]));
     refreshTrash();
     await syncDeletion([id]);
   }
@@ -422,7 +427,7 @@ export function LectureStudio() {
       return;
     }
     const removed = await Promise.all(trashedSessions.map((session) => permanentlyDeleteSession(session.id)));
-    void purgeSessionBlobs(blobCleanupTexts(removed));
+    void purgeSessionBlobs(blobCleanupTexts(removed), blobCleanupUrls(removed));
     refreshTrash();
     await syncDeletion(trashedSessions.map((session) => session.id));
   }

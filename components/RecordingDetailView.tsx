@@ -41,7 +41,8 @@ import {
 } from "@/lib/db";
 import { formatDateTime, formatFileSize } from "@/lib/format";
 import type { UploadedBlobRef } from "@/lib/blobUpload";
-import { uploadFileToBlob } from "@/lib/blobUpload";
+import { purgeSessionBlobs, uploadFileToBlob } from "@/lib/blobUpload";
+import type { StoredMergeJob } from "@/lib/analysisJob";
 import { buildSlideThumbnails, extractPdfSlides, extractPdfText } from "@/lib/pdfSlides";
 import { toFriendlyErrorMessage } from "@/lib/friendlyErrors";
 import { pushLocalSessions } from "@/lib/sync";
@@ -57,16 +58,38 @@ import type {
   ReferenceDocument,
   SessionAudio,
   SlideImage,
+  StoredReferenceFile,
   TranscriptSegment,
   UserApprovedFallbackReason,
 } from "@/lib/types";
 
-const MERGE_PROGRESS_TEXT = "기존 녹음 스크립트와 새 자료를 병합하여 단권화 중입니다...";
+const MERGE_PROGRESS_TEXT = "녹음 스크립트와 참고 자료를 병합하여 단권화 중입니다...";
 const SCRIPT_ONLY_PROGRESS_TEXT = "기존 녹음 스크립트만으로 강의노트를 다시 만드는 중입니다...";
-const MAX_MERGE_FILES = 5;
+// Kept + newly added files together (MAX_REFERENCE_FILES in app/api/merge-material).
+const MAX_MERGE_FILES = 8;
 
 function isPdfFile(file: File): boolean {
   return file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+}
+
+function toStoredReferenceFile(
+  uploaded: UploadedBlobRef,
+  size: number,
+  slidePages?: StoredReferenceFile["slidePages"],
+): StoredReferenceFile {
+  return {
+    id: crypto.randomUUID(),
+    fileName: uploaded.fileName,
+    mimeType: uploaded.mimeType,
+    size,
+    url: uploaded.url,
+    uploadedAt: Date.now(),
+    ...(slidePages ? { slidePages } : {}),
+  };
+}
+
+function toBlobRef(file: StoredReferenceFile): UploadedBlobRef {
+  return { url: file.url, fileName: file.fileName, mimeType: file.mimeType };
 }
 
 const PROGRESS_STAGES = ["서버 분석 요청 중...", "음성 인식(STT) 진행 중...", "AI 요약 생성 중..."];
@@ -153,8 +176,10 @@ export function RecordingDetailView({
 
   const [keywords, setKeywords] = useState<string[]>([]);
   const [referenceFileNames, setReferenceFileNames] = useState<string[]>([]);
-  // The reference documents' blobs are never persisted — only their
-  // filenames are, same treatment as the audio blob. Up to
+  // The reference files kept in Blob storage for re-analysis (see
+  // StoredReferenceFile) — every "자료 추가해서 다시 분석" uses them again.
+  const [referenceFiles, setReferenceFiles] = useState<StoredReferenceFile[]>([]);
+  // The in-memory documents picked for the first analysis. Up to
   // MAX_REFERENCE_DOCUMENTS (see ReferenceDocDropzone) for this session.
   const [referenceDocs, setReferenceDocs] = useState<ReferenceDocument[]>([]);
 
@@ -246,6 +271,7 @@ export function RecordingDetailView({
       setReferenceFileNames(
         session.referenceFileNames ?? (legacySession.referenceFileName ? [legacySession.referenceFileName] : []),
       );
+      setReferenceFiles(session.referenceFiles ?? []);
       setAiResult(session.aiResult);
       setHydrated(true);
     });
@@ -301,6 +327,7 @@ export function RecordingDetailView({
       bookmarks,
       keywords,
       referenceFileNames,
+      referenceFiles,
       aiResult,
       ...overrides,
     }),
@@ -317,6 +344,7 @@ export function RecordingDetailView({
       bookmarks,
       keywords,
       referenceFileNames,
+      referenceFiles,
       aiResult,
     ],
   );
@@ -699,6 +727,16 @@ export function RecordingDetailView({
           setAnalyzeProgress(`참고자료 업로드 중... (${index + 1}/${referenceDocs.length})`);
           referenceBlobs.push(await uploadFileToBlob(doc.blob, doc.name, doc.mimeType));
         }
+        // Kept with the session from here on, so a later "자료 추가해서 다시
+        // 분석" reuses them without re-uploading. This is the session's whole
+        // set for a first analysis, so it replaces any earlier (failed) try.
+        if (referenceBlobs.length > 0) {
+          const replaced = latestSnapshotRef.current().referenceFiles ?? [];
+          setReferenceFiles(
+            referenceBlobs.map((uploaded, index) => toStoredReferenceFile(uploaded, referenceDocs[index].blob.size)),
+          );
+          if (replaced.length > 0) void purgeSessionBlobs([], replaced.map((file) => file.url));
+        }
         const slideThumbnails = slideImages.length > 0 ? await buildSlideThumbnails(slideImages) : [];
         setAnalyzeProgress("서버 분석 요청 중...");
         jobId = await startAnalysisJob("gemini", {
@@ -760,12 +798,22 @@ export function RecordingDetailView({
     ) : null;
 
   // ---- "📄 자료 추가해서 다시 분석" (app/api/merge-material) ----
-  // Rebuilds the note from the existing transcript plus newly picked
-  // material — or from the transcript alone ("자료 없이 스크립트만 재분석");
-  // the recording itself is never re-analyzed. null = modal closed.
+  // Rebuilds the note from the existing transcript plus the session's
+  // reference material — the files it already keeps (referenceFiles) and any
+  // newly picked ones, added on top rather than replacing them — or from the
+  // transcript alone ("자료 없이 스크립트만 재분석"); the recording itself is
+  // never re-analyzed. pendingMergeFiles: the new files, null = modal closed.
+  // pendingRemovedIds: kept files the user took out for this run.
   const [pendingMergeFiles, setPendingMergeFiles] = useState<File[] | null>(null);
+  const [pendingRemovedIds, setPendingRemovedIds] = useState<string[]>([]);
   const [mergeProgress, setMergeProgress] = useState<string | null>(null);
   const isMergingRef = useRef(false);
+  const keptMergeFiles = referenceFiles.filter((file) => !pendingRemovedIds.includes(file.id));
+  // Names of files from before reference files were kept — listed in the
+  // modal so the user knows they have to be added again.
+  const unstoredReferenceNames = referenceFileNames.filter(
+    (name) => !referenceFiles.some((file) => file.fileName === name),
+  );
 
   const showSyncToast = useCallback((message: string, ms: number) => {
     setSyncToast(message);
@@ -774,13 +822,14 @@ export function RecordingDetailView({
   }, []);
 
   function handleMergeMaterial() {
+    setPendingRemovedIds([]);
     setPendingMergeFiles([]);
   }
 
   function handleMergeFilesPicked(files: File[]) {
     const current = pendingMergeFiles ?? [];
-    if (current.length + files.length > MAX_MERGE_FILES) {
-      showSyncToast(`자료는 한 번에 최대 ${MAX_MERGE_FILES}개까지 추가할 수 있어요.`, 4000);
+    if (keptMergeFiles.length + current.length + files.length > MAX_MERGE_FILES) {
+      showSyncToast(`자료는 기존 자료를 포함해 최대 ${MAX_MERGE_FILES}개까지 쓸 수 있어요.`, 4000);
       return;
     }
     if (files.some((file) => !isPdfFile(file) && !file.type.startsWith("image/"))) {
@@ -791,9 +840,11 @@ export function RecordingDetailView({
   }
 
   // Waits for a merge job and applies its result. Also what resumes a merge
-  // after a reload (see the effect below), hence the stored file names.
+  // after a reload (see the effect below), hence everything it records comes
+  // from the stored job.
   const pollMergeJob = useCallback(
-    async (jobId: string, fileNames: string[]) => {
+    async (job: StoredMergeJob) => {
+      const { jobId, fileNames } = job;
       if (isMergingRef.current) return;
       isMergingRef.current = true;
       setMergeProgress(fileNames.length > 0 ? MERGE_PROGRESS_TEXT : SCRIPT_ONLY_PROGRESS_TEXT);
@@ -823,23 +874,40 @@ export function RecordingDetailView({
           return merged;
         });
         if (!nextAiResult) return;
+        // The run's file set becomes the session's material. A script-only
+        // run (or an older stored job without referenceFiles) leaves the
+        // kept files alone; an older job adds its names as before.
+        const nextReferenceFiles = job.referenceFiles;
         let nextReferenceNames: string[] = [];
         setReferenceFileNames((current) => {
-          nextReferenceNames = Array.from(new Set([...current, ...fileNames]));
+          nextReferenceNames = nextReferenceFiles ? fileNames : Array.from(new Set([...current, ...fileNames]));
           return nextReferenceNames;
         });
+        if (nextReferenceFiles) setReferenceFiles(nextReferenceFiles);
 
-        await saveSession(latestSnapshotRef.current({ aiResult: nextAiResult, referenceFileNames: nextReferenceNames }));
+        await saveSession(
+          latestSnapshotRef.current({
+            aiResult: nextAiResult,
+            referenceFileNames: nextReferenceNames,
+            ...(nextReferenceFiles ? { referenceFiles: nextReferenceFiles } : {}),
+          }),
+        );
         onSessionSaved();
         await pushLocalSessions().catch(() => {});
+        if (job.removedUrls && job.removedUrls.length > 0) void purgeSessionBlobs([], job.removedUrls);
         showSyncToast(
           fileNames.length > 0
-            ? "✓ 새 자료를 반영해 강의노트를 다시 만들었습니다."
+            ? `✓ 참고 자료 ${fileNames.length}개를 반영해 강의노트를 다시 만들었습니다.`
             : "✓ 녹음 스크립트만으로 강의노트를 다시 만들었습니다.",
           4000,
         );
       } catch (error) {
         clearStoredMergeJob(sessionId);
+        // Files newly uploaded for this run aren't part of the session — the
+        // user picks them again for the next try — so they aren't kept.
+        const keptUrls = new Set((latestSnapshotRef.current().referenceFiles ?? []).map((file) => file.url));
+        const orphaned = (job.referenceFiles ?? []).filter((file) => !keptUrls.has(file.url));
+        if (orphaned.length > 0) void purgeSessionBlobs([], orphaned.map((file) => file.url));
         const failureLabel = fileNames.length > 0 ? "자료 병합 분석" : "스크립트 재분석";
         const message = toFriendlyErrorMessage(error instanceof Error ? error.message : `${failureLabel}에 실패했습니다.`);
         const blocked = parseProhibitedContentError(message);
@@ -858,12 +926,26 @@ export function RecordingDetailView({
     [sessionId, onSessionSaved, showSyncToast],
   );
 
-  // No files = "자료 없이 스크립트만 재분석": nothing uploaded, no slides
-  // sent, the server re-runs only the text analysis on the saved transcript.
-  async function runMerge(files: File[]) {
+  // scriptOnly = "자료 없이 스크립트만 재분석": nothing uploaded, no files or
+  // slides sent (the kept files stay kept), the server re-runs only the text
+  // analysis on the saved transcript. Otherwise the kept files (minus the
+  // removed ones) plus the newly picked files are all analyzed together.
+  async function runMerge({
+    newFiles,
+    kept,
+    removed,
+    scriptOnly,
+  }: {
+    newFiles: File[];
+    kept: StoredReferenceFile[];
+    removed: StoredReferenceFile[];
+    scriptOnly: boolean;
+  }) {
     setPendingMergeFiles(null);
+    setPendingRemovedIds([]);
     if (!aiResult || mergeProgress) return;
-    const scriptOnly = files.length === 0;
+    const files = scriptOnly ? [] : newFiles;
+    const uploadedNow: StoredReferenceFile[] = [];
     try {
       // The server reads the transcript from the cloud copy when signed in —
       // make sure that copy is this device's latest first.
@@ -872,8 +954,11 @@ export function RecordingDetailView({
 
       // New PDF pages become slide images numbered after the existing ones,
       // so the new note's ![슬라이드 N](slide_N) placeholders resolve here.
-      const pdfFiles = files.filter(isPdfFile);
+      // Each PDF's page range is recorded so removing it later also drops
+      // its slides.
+      const slidePagesByFile = new Map<File, StoredReferenceFile["slidePages"]>();
       let allSlides = slideImages;
+      const pdfFiles = files.filter(isPdfFile);
       if (pdfFiles.length > 0) {
         setMergeProgress("새 자료의 슬라이드 이미지를 만드는 중...");
         let pageOffset = slideImages.reduce((max, slide) => Math.max(max, slide.page), 0);
@@ -881,6 +966,7 @@ export function RecordingDetailView({
         for (const pdf of pdfFiles) {
           const slides = await extractPdfSlides(pdf).catch(() => [] as SlideImage[]);
           for (const slide of slides) added.push({ page: slide.page + pageOffset, dataUrl: slide.dataUrl });
+          if (slides.length > 0) slidePagesByFile.set(pdf, { start: pageOffset + 1, end: pageOffset + slides.length });
           pageOffset += slides.length;
         }
         if (added.length > 0) {
@@ -890,32 +976,47 @@ export function RecordingDetailView({
         }
       }
 
-      const referenceBlobs: UploadedBlobRef[] = [];
       for (let index = 0; index < files.length; index++) {
         const file = files[index];
         setMergeProgress(`새 자료 업로드 중... (${index + 1}/${files.length})`);
-        referenceBlobs.push(
-          await uploadFileToBlob(file, file.name, file.type || (isPdfFile(file) ? "application/pdf" : "image/jpeg")),
+        const uploaded = await uploadFileToBlob(
+          file,
+          file.name,
+          file.type || (isPdfFile(file) ? "application/pdf" : "image/jpeg"),
         );
+        uploadedNow.push(toStoredReferenceFile(uploaded, file.size, slidePagesByFile.get(file)));
       }
-      const slideThumbnails = !scriptOnly && allSlides.length > 0 ? await buildSlideThumbnails(allSlides) : [];
+      const runFiles = scriptOnly ? [] : [...kept, ...uploadedNow];
+      // Slides of removed files are left out (their images stay on this
+      // device for the old note's placeholders).
+      const removedRanges = removed.flatMap((file) => (file.slidePages ? [file.slidePages] : []));
+      const runSlides = allSlides.filter(
+        (slide) => !removedRanges.some((range) => slide.page >= range.start && slide.page <= range.end),
+      );
+      const slideThumbnails = !scriptOnly && runSlides.length > 0 ? await buildSlideThumbnails(runSlides) : [];
 
       setMergeProgress(scriptOnly ? SCRIPT_ONLY_PROGRESS_TEXT : MERGE_PROGRESS_TEXT);
       const jobId = await startMergeMaterialJob({
         sessionId,
-        referenceBlobs,
+        referenceBlobs: runFiles.map(toBlobRef),
         slideThumbnails,
         keywords,
         bookmarks,
         transcript: aiResult.transcript,
         ...(scriptOnly ? { scriptOnly: true } : {}),
       });
-      const fileNames = files.map((file) => file.name);
-      setStoredMergeJob(sessionId, { jobId, fileNames });
-      await pollMergeJob(jobId, fileNames);
+      const job: StoredMergeJob = {
+        jobId,
+        fileNames: runFiles.map((file) => file.fileName),
+        ...(scriptOnly ? {} : { referenceFiles: runFiles, removedUrls: removed.map((file) => file.url) }),
+      };
+      setStoredMergeJob(sessionId, job);
+      await pollMergeJob(job);
     } catch (error) {
       console.error("자료 병합 분석 시작 실패:", error);
       setMergeProgress(null);
+      // The job never started — files uploaded for it aren't kept.
+      if (uploadedNow.length > 0) void purgeSessionBlobs([], uploadedNow.map((file) => file.url));
       const failureLabel = scriptOnly ? "스크립트 재분석" : "자료 병합 분석";
       // Blob upload / request failures arrive raw (e.g. a Vercel 402 or 413).
       const message = toFriendlyErrorMessage(error instanceof Error ? error.message : `${failureLabel}을 시작하지 못했습니다.`);
@@ -930,7 +1031,7 @@ export function RecordingDetailView({
   useEffect(() => {
     if (!hydrated || notFound || !hasAiResult) return;
     const stored = getStoredMergeJob(sessionId);
-    if (stored) void pollMergeJob(stored.jobId, stored.fileNames);
+    if (stored) void pollMergeJob(stored);
   }, [hydrated, notFound, hasAiResult, sessionId, pollMergeJob]);
 
   // Recovery: if this session has a job id left over in localStorage (set
@@ -1351,14 +1452,27 @@ export function RecordingDetailView({
 
       {pendingMergeFiles && (
         <MergeMaterialModal
+          keptFiles={keptMergeFiles}
+          unstoredNames={unstoredReferenceNames}
           files={pendingMergeFiles}
           onFilesPicked={handleMergeFilesPicked}
+          onRemoveKept={(id) => setPendingRemovedIds((current) => [...current, id])}
           onRemoveFile={(index) =>
             setPendingMergeFiles((current) => (current ? current.filter((_file, i) => i !== index) : current))
           }
-          onConfirm={() => void runMerge(pendingMergeFiles)}
-          onScriptOnly={() => void runMerge([])}
-          onCancel={() => setPendingMergeFiles(null)}
+          onConfirm={() =>
+            void runMerge({
+              newFiles: pendingMergeFiles,
+              kept: keptMergeFiles,
+              removed: referenceFiles.filter((file) => pendingRemovedIds.includes(file.id)),
+              scriptOnly: false,
+            })
+          }
+          onScriptOnly={() => void runMerge({ newFiles: [], kept: [], removed: [], scriptOnly: true })}
+          onCancel={() => {
+            setPendingMergeFiles(null);
+            setPendingRemovedIds([]);
+          }}
         />
       )}
 

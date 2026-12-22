@@ -44,8 +44,12 @@ function extractBlobUrls(text: string): string[] {
 // these blobs once the session row itself is gone, so this is the only
 // point they'd ever get cleaned up — otherwise they'd sit in Blob storage
 // forever as orphaned cost with no session left to show them.
+//
+// blobUrls: a session's stored reference files (StoredReferenceFile in
+// lib/types.ts) — sent when the session is permanently deleted, or when the
+// user removed a file from it in "자료 추가해서 다시 분석". Same host check.
 export async function POST(request: Request) {
-  let body: { texts?: unknown };
+  let body: { texts?: unknown; blobUrls?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -53,7 +57,10 @@ export async function POST(request: Request) {
   }
 
   const texts = Array.isArray(body.texts) ? body.texts.filter((item): item is string => typeof item === "string") : [];
-  const urls = Array.from(new Set(texts.flatMap(extractBlobUrls)));
+  const blobUrls = Array.isArray(body.blobUrls)
+    ? body.blobUrls.filter((item): item is string => typeof item === "string" && isOwnPrivateBlobUrl(item))
+    : [];
+  const urls = Array.from(new Set([...texts.flatMap(extractBlobUrls), ...blobUrls]));
 
   await Promise.all(
     urls.map((url) =>

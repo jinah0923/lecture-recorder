@@ -1,6 +1,5 @@
 import { NextResponse, after } from "next/server";
 import { runWithJobDeadline } from "@/lib/jobDeadline";
-import { del } from "@vercel/blob";
 import { GoogleGenAI } from "@google/genai";
 import type { File as GenAiFile } from "@google/genai";
 import { getServerSession } from "next-auth";
@@ -27,8 +26,9 @@ import { getSessions } from "@/lib/syncStore";
 import type { BlockedChunkNotice, TranscriptSegment } from "@/lib/types";
 
 // "자료 추가해서 다시 분석": rebuilds an analyzed session's lecture note from
-// its EXISTING transcript plus newly attached reference material (for when
-// the lecture slides/textbook weren't attached the first time). No audio is
+// its EXISTING transcript plus its reference material — the files the session
+// already keeps (StoredReferenceFile, lib/types.ts) together with any newly
+// added ones; the client sends the whole set in referenceBlobs. No audio is
 // read and no speech-to-text runs — only the analysis step, with the same
 // prompt as a normal analysis (lib/analysisPrompt.ts), so the attached
 // material becomes the note's backbone and the professor's words still
@@ -50,7 +50,8 @@ export const runtime = "nodejs";
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
-const MAX_REFERENCE_FILES = 5;
+// Kept + newly added files together (MAX_MERGE_FILES in RecordingDetailView).
+const MAX_REFERENCE_FILES = 8;
 const MAX_SLIDE_THUMBNAILS = 120;
 
 type MergeRequestBody = {
@@ -104,7 +105,7 @@ async function runMergeJob(
   let uploadedReferences: GenAiFile[] = [];
   try {
     if (referenceBlobs.length > 0) {
-      await reportStage(jobId, "새 자료를 AI에 올리는 중...");
+      await reportStage(jobId, `참고 자료 ${referenceBlobs.length}개를 AI에 올리는 중...`);
       uploadedReferences = await uploadReferenceFiles(ai, apiKey, referenceBlobs);
     }
 
@@ -123,9 +124,9 @@ async function runMergeJob(
     console.error("[merge-material] job failed", { jobId, error });
     throw new Error(describeGeminiError(error));
   } finally {
+    // Only Gemini's temporary copies — the blobs themselves are the session's
+    // stored reference files and stay for the next re-analysis.
     await Promise.all(uploadedReferences.map((file) => deleteUploadedFile(ai, file)));
-    // Normally deleted right after upload to Gemini; covers a failure first.
-    await Promise.all(referenceBlobs.map((ref) => del(ref.url).catch(() => {})));
   }
 }
 
@@ -166,10 +167,10 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "스크립트만 재분석할 때는 자료 파일을 함께 보낼 수 없습니다." }, { status: 400 });
   }
   if (!scriptOnly && referenceBlobs.length === 0) {
-    return NextResponse.json({ error: "추가할 자료 파일이 전달되지 않았습니다." }, { status: 400 });
+    return NextResponse.json({ error: "분석에 쓸 자료 파일이 전달되지 않았습니다." }, { status: 400 });
   }
   if (referenceBlobs.length > MAX_REFERENCE_FILES) {
-    return NextResponse.json({ error: `자료는 최대 ${MAX_REFERENCE_FILES}개까지만 추가할 수 있습니다.` }, { status: 400 });
+    return NextResponse.json({ error: `자료는 최대 ${MAX_REFERENCE_FILES}개까지만 쓸 수 있습니다.` }, { status: 400 });
   }
 
   // Script-only means text only — earlier slides aren't sent back in either.

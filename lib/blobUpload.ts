@@ -52,13 +52,15 @@ export function buildDeepDiveImageProxyUrl(blobUrl: string): string {
 // — the session row itself is already gone either way by the time this runs,
 // so a failed cleanup just means a small amount of orphaned Blob storage
 // rather than anything the user would notice.
-export async function purgeSessionBlobs(texts: string[]): Promise<void> {
-  if (texts.length === 0) return;
+// blobUrls: stored reference files (StoredReferenceFile) to delete as well —
+// also used on its own when the user removes files from a session.
+export async function purgeSessionBlobs(texts: string[], blobUrls: string[] = []): Promise<void> {
+  if (texts.length === 0 && blobUrls.length === 0) return;
   try {
     await fetch("/api/purge-blobs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ texts }),
+      body: JSON.stringify({ texts, blobUrls }),
     });
   } catch {
     // non-critical — see comment above

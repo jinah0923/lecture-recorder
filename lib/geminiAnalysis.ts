@@ -140,14 +140,17 @@ async function uploadFileToGemini(
 // Downloads a client-uploaded Vercel Blob (server-to-server — no CORS or
 // Vercel body-size constraint applies here) and re-uploads its bytes to
 // Gemini's Files API, then deletes the now-unneeded blob regardless of
-// whether that re-upload succeeded. The blob only ever exists to ferry
+// whether that re-upload succeeded. An audio blob only ever exists to ferry
 // bytes from the browser to this Function; once Gemini has them, keeping it
-// around is pure storage cost.
+// around is pure storage cost. Reference documents pass keepBlob: they stay
+// stored with the session (StoredReferenceFile in lib/types.ts) for later
+// re-analyses.
 export async function downloadAndUploadToGemini(
   apiKey: string,
   blobUrl: string,
   displayName: string,
   fallbackMimeType: string,
+  options: { keepBlob?: boolean } = {},
 ): Promise<GenAiFile> {
   const blobResult = await get(blobUrl, { access: "private" });
   if (!blobResult) {
@@ -158,7 +161,7 @@ export async function downloadAndUploadToGemini(
     const mimeType = blobResult.blob.contentType || fallbackMimeType;
     return await uploadFileToGemini(apiKey, fileBlob, displayName, mimeType);
   } finally {
-    await del(blobUrl).catch(() => {});
+    if (!options.keepBlob) await del(blobUrl).catch(() => {});
   }
 }
 
@@ -318,7 +321,8 @@ export async function callAnalysisWorker(
 }
 
 // Shared by both paths — reference docs are always uploaded whole
-// regardless of how the audio itself is handled.
+// regardless of how the audio itself is handled. Their blobs are kept: the
+// session keeps them as its stored reference files for later re-analyses.
 export async function uploadReferenceFiles(ai: GoogleGenAI, apiKey: string, referenceBlobRefs: BlobRef[]): Promise<GenAiFile[]> {
   const uploadedReferences: GenAiFile[] = [];
   for (const ref of referenceBlobRefs) {
@@ -326,7 +330,9 @@ export async function uploadReferenceFiles(ai: GoogleGenAI, apiKey: string, refe
       console.log("[transcribe-and-summarize] downloading reference blob and uploading to Gemini", {
         fileName: ref.fileName,
       });
-      let uploadedReference = await downloadAndUploadToGemini(apiKey, ref.url, ref.fileName, ref.mimeType || "application/pdf");
+      let uploadedReference = await downloadAndUploadToGemini(apiKey, ref.url, ref.fileName, ref.mimeType || "application/pdf", {
+        keepBlob: true,
+      });
       uploadedReference = await waitForFileActive(ai, uploadedReference);
       uploadedReferences.push(uploadedReference);
     } catch (error) {

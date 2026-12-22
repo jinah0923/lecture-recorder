@@ -28,7 +28,7 @@ function legacyKey(email: string): string {
 // enough to blow through Redis's free-tier storage cap). Also drops any field
 // a client might send that isn't part of the type.
 export function stripToSyncableFields(session: LectureSession): LectureSession {
-  const { id, title, category, createdAt, updatedAt, durationMs, audioFileName, audioMimeType, bookmarks, keywords, referenceFileNames, aiResult, deletedAt, sortOrder } = session;
+  const { id, title, category, createdAt, updatedAt, durationMs, audioFileName, audioMimeType, bookmarks, keywords, referenceFileNames, referenceFiles, aiResult, deletedAt, sortOrder } = session;
   return {
     id,
     title,
@@ -41,6 +41,7 @@ export function stripToSyncableFields(session: LectureSession): LectureSession {
     bookmarks,
     keywords,
     referenceFileNames,
+    ...(referenceFiles ? { referenceFiles } : {}),
     aiResult,
     deletedAt: deletedAt ?? null,
     // Same fallback as lib/db.ts's effectiveSortOrder.

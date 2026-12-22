@@ -5,6 +5,7 @@ import type {
   AnalysisEngine,
   BlockedChunkNotice,
   ChecklistItem,
+  StoredReferenceFile,
   TranscriptSegment,
   UserApprovedFallbackReason,
 } from "@/lib/types";
@@ -211,21 +212,39 @@ export async function startMergeMaterialJob(payload: MergeMaterialPayload): Prom
   return data.jobId;
 }
 
-// A merge job in flight for a session, with the names of the files it
-// merges (to record on the session once it finishes) — kept separately from
-// the analysis job id, since a merge runs on a session that already has a
-// result. Lets a reloaded or reopened tab pick the job back up.
+// A merge job in flight for a session, with what to record on the session
+// once it finishes — kept separately from the analysis job id, since a merge
+// runs on a session that already has a result. Lets a reloaded or reopened
+// tab pick the job back up.
+//  - fileNames: every reference file the job uses (kept + new); empty for
+//    "자료 없이 스크립트만 재분석".
+//  - referenceFiles: the session's stored reference files after the job
+//    (absent on jobs started before files were kept, or script-only runs —
+//    the session's list is then left as it is).
+//  - removedUrls: stored files the user removed for this run, deleted from
+//    Blob once the job succeeds.
 const MERGE_JOB_KEY_PREFIX = "lecture-recorder:mergeJob:";
-export type StoredMergeJob = { jobId: string; fileNames: string[] };
+export type StoredMergeJob = {
+  jobId: string;
+  fileNames: string[];
+  referenceFiles?: StoredReferenceFile[];
+  removedUrls?: string[];
+};
 
 export function getStoredMergeJob(sessionId: string): StoredMergeJob | null {
   try {
     const raw = window.localStorage.getItem(MERGE_JOB_KEY_PREFIX + sessionId);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StoredMergeJob>;
-    return typeof parsed.jobId === "string" && Array.isArray(parsed.fileNames)
-      ? { jobId: parsed.jobId, fileNames: parsed.fileNames.filter((name): name is string => typeof name === "string") }
-      : null;
+    if (typeof parsed.jobId !== "string" || !Array.isArray(parsed.fileNames)) return null;
+    return {
+      jobId: parsed.jobId,
+      fileNames: parsed.fileNames.filter((name): name is string => typeof name === "string"),
+      ...(Array.isArray(parsed.referenceFiles) ? { referenceFiles: parsed.referenceFiles } : {}),
+      ...(Array.isArray(parsed.removedUrls)
+        ? { removedUrls: parsed.removedUrls.filter((url): url is string => typeof url === "string") }
+        : {}),
+    };
   } catch {
     return null;
   }

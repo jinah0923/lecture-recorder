@@ -4,6 +4,7 @@
 
 import { BLOCKED_CHUNK_MARKER } from "@/lib/geminiMessages";
 import {
+  CODE_FENCE_RULE,
   EQUATION_FORMAT_RULE,
   GREEK_LETTER_RULE,
   HEADING_DEPTH_RULE,
@@ -179,6 +180,7 @@ export function buildAnalysisPrompt(
     `- ${MAJOR_TOPIC_RULE}`,
     `- ${HEADING_DEPTH_RULE}`,
     `- ${NESTED_LIST_RULE}`,
+    `- ${CODE_FENCE_RULE}`,
     `- ${EQUATION_FORMAT_RULE}`,
     `- ${GREEK_LETTER_RULE}`,
     `- ${JOURNAL_ENTRY_RULE}`,
@@ -230,6 +232,11 @@ export function buildAnalysisPrompt(
         "    > 🚨 교수님 교재 정정: 교재 원문 '(원래 내용)' → 교수님 정정 '(수정된 내용)' (정정 이유나 교수가 덧붙인 말)\n" +
         "  - 교수가 명시적으로 정정하거나 교재와 다르게 설명한 경우에만 쓰고, 당신이 교재에 오류가 있다고 추측한 경우에는 " +
         "쓰지 마세요.",
+      "- [음성 인식 오류 vs 교재 — 숫자·연도·용어는 교재 우선] 녹음 스크립트는 자동 음성 인식(STT) 결과라 숫자·연도·학제·" +
+        "고유명사·전문 용어를 잘못 받아 적는 경우가 많습니다(예: 교재의 '6-4-2-4제'가 스크립트에는 '6·2·2·4제'로 적힘). " +
+        "스크립트의 숫자·연도·용어가 첨부된 교재/슬라이드와 다르고, 교수가 위 [교수님 육성 절대 우위] 규칙처럼 교재를 " +
+        "명시적으로 정정한 것이 아니라면, 그 차이는 음성 인식 오류로 보고 노트에는 반드시 교재/슬라이드의 표기와 값을 쓰세요. " +
+        "스크립트만 보고 추측한 값을 교재 값 대신 쓰지 마세요.",
       "- [확장 설명 무손실 기록(Verbal Expansion)] 교재에는 개념 A만 적혀 있지만 교수가 음성으로 B, C, D까지 확장해서 " +
         "설명했다면, 교재에 없다는 이유로 절대 누락하지 마세요. 교재 뼈대의 해당 개념 아래에 새로운 하위 소제목(필요하면 " +
         "같은 번호 체계를 이어 '### 1.3'처럼)이나 하위 불릿을 적극적으로 만들어, 교수가 입 밖으로 꺼낸 모든 부가 설명, " +
