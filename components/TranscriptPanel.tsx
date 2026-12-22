@@ -51,19 +51,51 @@ function paginateSegments(segments: TranscriptSegment[]): TranscriptSegment[][] 
   return pages;
 }
 
-function highlightText(text: string, query: string): ReactNode {
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// One search hit: the segment, and which occurrence inside it (a segment can
+// hold the word more than once).
+type SearchMatch = { segmentId: string; occurrence: number };
+
+// Every hit in reading order — the same case-insensitive matching
+// highlightText uses, so the "3 / 13" count and the marks always agree.
+function findMatches(transcript: TranscriptSegment[], query: string): SearchMatch[] {
+  if (!query.trim()) return [];
+  const pattern = new RegExp(escapeRegExp(query), "gi");
+  const matches: SearchMatch[] = [];
+  for (const segment of transcript) {
+    let occurrence = 0;
+    for (const _hit of segment.text.matchAll(pattern)) matches.push({ segmentId: segment.id, occurrence: occurrence++ });
+  }
+  return matches;
+}
+
+// activeOccurrence: the hit in this segment the arrow keys are on (drawn
+// orange instead of yellow, and marked for scrolling), or null.
+function highlightText(text: string, query: string, activeOccurrence: number | null): ReactNode {
   if (!query.trim()) return text;
-  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const parts = text.split(new RegExp(`(${escaped})`, "gi"));
-  return parts.map((part, index) =>
-    part.toLowerCase() === query.toLowerCase() ? (
-      <mark key={index} className="rounded bg-yellow-200 px-0.5 dark:bg-yellow-500/40 dark:text-yellow-100">
+  const parts = text.split(new RegExp(`(${escapeRegExp(query)})`, "gi"));
+  let occurrence = -1;
+  return parts.map((part, index) => {
+    if (part.toLowerCase() !== query.toLowerCase()) return <span key={index}>{part}</span>;
+    occurrence += 1;
+    const active = occurrence === activeOccurrence;
+    return (
+      <mark
+        key={index}
+        data-active-match={active ? "true" : undefined}
+        className={
+          active
+            ? "rounded bg-orange-400 px-0.5 text-white ring-2 ring-orange-300 dark:bg-orange-500 dark:ring-orange-700"
+            : "rounded bg-yellow-200 px-0.5 dark:bg-yellow-500/40 dark:text-yellow-100"
+        }
+      >
         {part}
       </mark>
-    ) : (
-      <span key={index}>{part}</span>
-    ),
-  );
+    );
+  });
 }
 
 export function TranscriptPanel({
@@ -219,25 +251,53 @@ export function TranscriptPanel({
     }
   }
 
-  const firstMatchId = useMemo(() => {
-    if (!query.trim()) return null;
-    const lowered = query.toLowerCase();
-    return transcript.find((segment) => segment.text.toLowerCase().includes(lowered))?.id ?? null;
-  }, [transcript, query]);
-
-  // Search jumps to whichever page holds the match, then scrolls to it once
-  // that page has actually rendered (hence splitting into two effects).
+  // Every hit, and the one being looked at: → / Enter go to the next, ← /
+  // Shift+Enter to the previous, wrapping around at either end (like a
+  // browser's Ctrl+F). A new search starts again at the first hit.
+  const matches = useMemo(() => findMatches(transcript, query), [transcript, query]);
+  const [activeMatchIndex, setActiveMatchIndex] = useState(0);
   useEffect(() => {
-    if (!firstMatchId) return;
-    const pageIndex = segmentPages.findIndex((pageSegments) => pageSegments.some((segment) => segment.id === firstMatchId));
+    setActiveMatchIndex(0);
+  }, [query]);
+  // Clamped: a script edit can leave fewer hits than the index points past.
+  const activeIndex = matches.length > 0 ? Math.min(activeMatchIndex, matches.length - 1) : -1;
+  const activeMatch = activeIndex >= 0 ? matches[activeIndex] : null;
+  const activeSegmentId = activeMatch?.segmentId ?? null;
+  const activeOccurrence = activeMatch?.occurrence ?? null;
+
+  function moveMatch(step: 1 | -1) {
+    if (matches.length === 0) return;
+    setActiveMatchIndex((activeIndex + step + matches.length) % matches.length);
+  }
+
+  function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    // Korean input: the keys that finish composing a syllable arrive here
+    // too, and must not jump.
+    if (event.nativeEvent.isComposing || matches.length === 0) return;
+    if (event.key === "ArrowRight" || (event.key === "Enter" && !event.shiftKey)) {
+      event.preventDefault();
+      moveMatch(1);
+    } else if (event.key === "ArrowLeft" || (event.key === "Enter" && event.shiftKey)) {
+      event.preventDefault();
+      moveMatch(-1);
+    }
+  }
+
+  // Search jumps to whichever page holds the current hit, then scrolls to it
+  // once that page has actually rendered (hence splitting into two effects).
+  useEffect(() => {
+    if (!activeSegmentId) return;
+    const pageIndex = segmentPages.findIndex((pageSegments) => pageSegments.some((segment) => segment.id === activeSegmentId));
     if (pageIndex === -1) return;
     setPage(pageIndex + 1);
-  }, [firstMatchId, segmentPages]);
+  }, [activeSegmentId, segmentPages]);
 
   useEffect(() => {
-    if (!firstMatchId) return;
-    segmentRefs.current.get(firstMatchId)?.scrollIntoView({ behavior: "smooth", block: "center" });
-  }, [firstMatchId, page]);
+    if (!activeSegmentId) return;
+    const segmentEl = segmentRefs.current.get(activeSegmentId);
+    const target = segmentEl?.querySelector("[data-active-match]") ?? segmentEl;
+    target?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [activeSegmentId, activeOccurrence, page]);
 
   function scrollToTop() {
     cardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -330,14 +390,40 @@ export function TranscriptPanel({
       </div>
       {/* Find (and replace): stacked rows so both fit a narrow phone screen. */}
       <div className="mb-2 flex flex-col gap-1.5">
-        <input
-          type="search"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="스크립트에서 검색..."
-          aria-label="스크립트에서 검색"
-          className="w-full rounded-lg border border-slate-200 bg-slate-100 px-3 py-1.5 text-sm text-slate-900 outline-none focus:border-indigo-300 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
-        />
+        <div className="flex items-center gap-1.5">
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={handleSearchKeyDown}
+            placeholder="스크립트에서 검색... (← → 또는 Enter로 이동)"
+            aria-label="스크립트에서 검색"
+            className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-100 px-3 py-1.5 text-sm text-slate-900 outline-none focus:border-indigo-300 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+          />
+          {matches.length > 0 && (
+            <div className="flex shrink-0 items-center gap-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+              <span className="min-w-[3.25rem] text-center tabular-nums" aria-live="polite">
+                {activeIndex + 1} / {matches.length}
+              </span>
+              <button
+                type="button"
+                onClick={() => moveMatch(-1)}
+                aria-label="이전 검색 결과"
+                className="rounded px-1.5 py-1 transition hover:bg-zinc-200 dark:hover:bg-zinc-700"
+              >
+                ‹
+              </button>
+              <button
+                type="button"
+                onClick={() => moveMatch(1)}
+                aria-label="다음 검색 결과"
+                className="rounded px-1.5 py-1 transition hover:bg-zinc-200 dark:hover:bg-zinc-700"
+              >
+                ›
+              </button>
+            </div>
+          )}
+        </div>
         <div className="flex gap-1.5">
           <input
             type="text"
@@ -381,7 +467,7 @@ export function TranscriptPanel({
           </label>
         )}
       </div>
-      {query.trim() && !firstMatchId && !lastReplace && (
+      {query.trim() && matches.length === 0 && !lastReplace && (
         <p className="mb-2 text-xs text-zinc-400 dark:text-zinc-500">일치하는 내용이 없습니다.</p>
       )}
       {lastReplace && (
@@ -428,7 +514,7 @@ export function TranscriptPanel({
               else segmentRefs.current.delete(segment.id);
             }}
             className={`mb-1 flex items-start gap-2 rounded-lg px-1 py-1 ${
-              segment.id === firstMatchId
+              segment.id === activeSegmentId
                 ? "bg-yellow-50 dark:bg-yellow-500/10"
                 : segment.source === "blocked"
                   ? "bg-amber-50 dark:bg-amber-950/40"
@@ -465,7 +551,7 @@ export function TranscriptPanel({
                 title="클릭해서 수정"
                 className="flex-1 cursor-text rounded-lg px-2 py-1 text-sm text-zinc-700 transition hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-zinc-800/60"
               >
-                {highlightText(segment.text, query)}
+                {highlightText(segment.text, query, segment.id === activeSegmentId ? activeOccurrence : null)}
               </p>
             )}
           </div>
