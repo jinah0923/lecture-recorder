@@ -5,15 +5,19 @@
 // export (lib/pdfExport.ts). mermaid is large, so it's loaded only when a
 // note actually contains a diagram.
 
+import { repairMermaidSource } from "@/lib/mermaidRepair";
+
 let renderCount = 0;
 
 // Fonts the app already uses, so Korean labels match the surrounding note.
 const DIAGRAM_FONT = "'Apple SD Gothic Neo', 'Malgun Gothic', -apple-system, BlinkMacSystemFont, sans-serif";
 
 export async function renderMermaidSvg(
-  code: string,
+  rawCode: string,
   options: { dark: boolean; htmlLabels: boolean },
 ): Promise<string | null> {
+  // Stray backticks and unquoted parentheses fixed first (lib/mermaidRepair.ts).
+  const code = repairMermaidSource(rawCode);
   const mermaid = (await import("mermaid")).default;
   // securityLevel "strict": the diagram source comes from the AI, so mermaid
   // sanitizes labels and disables click handlers / links in the output.

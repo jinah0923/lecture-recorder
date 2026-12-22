@@ -18,6 +18,7 @@ import {
   repairCodeFences,
 } from "@/lib/noteBlocks";
 import type { ListLine, ListNode } from "@/lib/noteBlocks";
+import { repairMermaidSource } from "@/lib/mermaidRepair";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -247,7 +248,9 @@ function convertLectureNoteToBlocks(markdown: string): BlockNode[] {
 
     // Fenced code block -> Notion's own code block, verbatim.
     if (isCodeFence(line)) {
-      const { code, next, language } = readCodeFence(lines, index);
+      const { code: rawCode, next, language } = readCodeFence(lines, index);
+      // Same diagram-source fixes as on screen (lib/mermaidRepair.ts).
+      const code = language === "mermaid" ? repairMermaidSource(rawCode) : rawCode;
       push({
         type: "code",
         code: {
