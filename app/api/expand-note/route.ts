@@ -20,6 +20,7 @@ import {
   VERBATIM_TERMINOLOGY_RULE,
 } from "@/lib/promptRules";
 import { isExpandMode, resolveExpandMode } from "@/lib/expandMode";
+import { fixEscapedNewlines as fixGeneratedNewlines, repairLatexEscapes } from "@/lib/latexEscapes";
 import type { ExpandMode } from "@/lib/expandMode";
 
 export const runtime = "nodejs";
@@ -127,8 +128,10 @@ function dataUrlToPart(dataUrl: string): Part | null {
   return createPartFromBase64(match[2], match[1]);
 }
 
+// LaTeX commands the JSON escapes ate put back, then double-escaped newlines
+// made real (lib/latexEscapes.ts).
 function fixEscapedNewlines(text: string): string {
-  return text.replace(/\\n/g, "\n");
+  return fixGeneratedNewlines(repairLatexEscapes(text));
 }
 
 // Restricts server-side image fetches to this app's own image proxy route

@@ -4,6 +4,8 @@
 // containing * would be mistaken for bold, and splitting the text at a
 // formula would cut a surrounding <mark>…</mark> in half.
 
+import { fixPlainCharges, repairLatexEscapes } from "@/lib/latexEscapes";
+
 export type MathSpan = { tex: string; display: boolean };
 
 // \Alpha, \Beta, … aren't LaTeX (the capitals that look like Latin letters
@@ -30,8 +32,10 @@ export const NONSTANDARD_GREEK_MACROS: Record<string, string> = {
 };
 const NONSTANDARD_GREEK_PATTERN = /\\(Alpha|Beta|Epsilon|Zeta|Eta|Iota|Kappa|Mu|Nu|Omicron|Rho|Tau|Chi)(?![A-Za-z])/g;
 
+// Also: an ion charge typed as a plain "+" ($NAD+$) becomes a superscript
+// (fixPlainCharges, lib/latexEscapes.ts).
 export function normalizeTex(tex: string): string {
-  return tex.replace(NONSTANDARD_GREEK_PATTERN, (macro) => NONSTANDARD_GREEK_MACROS[macro] ?? macro);
+  return fixPlainCharges(tex.replace(NONSTANDARD_GREEK_PATTERN, (macro) => NONSTANDARD_GREEK_MACROS[macro] ?? macro));
 }
 
 // Private-use characters: never in real note text, and nothing the bold or
@@ -47,7 +51,9 @@ const PLACEHOLDER = /(\d+)/;
 const MATH_PATTERN =
   /\$\$([^$]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|(?<![\\$])\$(?![\s$])([^$\n]+?)(?<![\s\\])\$(?![\d$])/g;
 
-export function protectMath(text: string): { text: string; spans: MathSpan[] } {
+export function protectMath(rawText: string): { text: string; spans: MathSpan[] } {
+  // Notes saved before the parse-time repair still carry "$<CR>ightarrow$".
+  const text = repairLatexEscapes(rawText);
   if (!text.includes("$") && !text.includes("\\")) return { text, spans: [] };
   const spans: MathSpan[] = [];
   const replaced = text.replace(MATH_PATTERN, (_match, dollars2, bracket, paren, dollar1) => {

@@ -6,6 +6,7 @@
 // transcribe-and-summarize's GET ?jobId= and gets the same result shape.
 
 import { stripMarkTags } from "@/lib/inlineMarkdown";
+import { fixEscapedNewlines, repairLatexEscapes } from "@/lib/latexEscapes";
 import { stripNoteEndMarker } from "@/lib/noteCompletion";
 import { ensureOverviewMindmap } from "@/lib/overviewMindmap";
 import { getRedisClient } from "@/lib/redis";
@@ -186,11 +187,12 @@ export function formatBookmarkLines(bookmarks: IncomingBookmark[]): string {
   return bookmarks.map((bookmark) => `- [${formatTimestamp(bookmark.atMs)}] ${bookmark.label}`).join("\n");
 }
 
-// Occasionally the model double-escapes newlines inside a JSON string value
-// (literal backslash+n instead of a real line break). Normalize defensively
-// so downstream markdown rendering sees real newlines either way.
-export function fixEscapedNewlines(text: string): string {
-  return text.replace(/\\n/g, "\n");
+// A generated text field as parsed from the model's JSON: LaTeX commands the
+// JSON escapes ate put back, then double-escaped newlines made real (see
+// lib/latexEscapes.ts — that order, so a repaired `\neq` isn't then turned
+// into a line break).
+export function cleanGeneratedText(text: string): string {
+  return fixEscapedNewlines(repairLatexEscapes(text));
 }
 
 // Turns a worker's raw script array into concrete numeric segments — shared
@@ -274,14 +276,14 @@ export function buildAnalysisResult(
   });
 
   const fullText = transcript.map((segment) => segment.text).join(" ").trim();
-  const summary = typeof analysisResult.summary === "string" ? fixEscapedNewlines(analysisResult.summary.trim()) : "";
+  const summary = typeof analysisResult.summary === "string" ? cleanGeneratedText(analysisResult.summary.trim()) : "";
   // The end marker is normally removed by completeTruncatedNote already;
   // stripped again here so it can never reach a saved note. Every path (both
   // engines, merge, script-only) ends here, so this is also where a missing
   // overview mindmap is filled in from the note's headings.
   const lectureNote =
     typeof analysisResult.lectureNote === "string"
-      ? ensureOverviewMindmap(stripNoteEndMarker(fixEscapedNewlines(analysisResult.lectureNote.trim())))
+      ? ensureOverviewMindmap(stripNoteEndMarker(cleanGeneratedText(analysisResult.lectureNote.trim())))
       : "";
   const checklistTexts = Array.isArray(analysisResult.checklist)
     ? analysisResult.checklist.filter((item): item is string => typeof item === "string")
@@ -290,7 +292,7 @@ export function buildAnalysisResult(
     id: `check-${index}`,
     // Checklist items render as plain text everywhere (ChecklistPanel, the
     // weekly feed, Notion to-dos), so a stray 형광펜 tag would show raw.
-    text: stripMarkTags(fixEscapedNewlines(text)),
+    text: stripMarkTags(cleanGeneratedText(text)),
     done: false,
   }));
 

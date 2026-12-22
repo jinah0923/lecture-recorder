@@ -3,6 +3,7 @@
 // alongside lib/inlineMarkdown.ts for inline formatting.
 
 import { protectMath, splitMathPlaceholders } from "@/lib/inlineMath";
+import { repairLatexEscapes } from "@/lib/latexEscapes";
 
 // Formula/equation lines — the prompt (EQUATION_FORMAT_RULE in
 // lib/promptRules.ts) has the model write each formula as its own unbroken
@@ -47,9 +48,12 @@ const NOTE_HEADING = /^#{2,6}\s/;
 //  - a stray bare ``` with nothing to close (e.g. the end of a dropped
 //    ```markdown wrapper) — dropped.
 // Applied by every renderer (screen, pagination, PDF, clipboard, Notion), so
-// notes already saved this way are fixed too. Returns the input unchanged
-// when it has no fences.
-export function repairCodeFences(markdown: string): string {
+// notes already saved this way are fixed too. Being every renderer's first
+// step, it also puts back LaTeX commands a JSON escape ate ("$<CR>ightarrow$",
+// lib/latexEscapes.ts) — before line parsing, since a stray control
+// character can stop a list line from being recognised as one.
+export function repairCodeFences(rawMarkdown: string): string {
+  const markdown = repairLatexEscapes(rawMarkdown);
   if (!markdown.includes("```")) return markdown;
   const lines = markdown.split("\n");
   const out: string[] = [];
