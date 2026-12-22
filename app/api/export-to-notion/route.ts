@@ -15,6 +15,7 @@ import {
   parseListLine,
   readCodeFence,
   readMatchingRun,
+  repairCodeFences,
 } from "@/lib/noteBlocks";
 import type { ListLine, ListNode } from "@/lib/noteBlocks";
 
@@ -232,7 +233,7 @@ function listNodeToBlock(node: ListNode): BlockNode {
  * tree of Notion block objects.
  */
 function convertLectureNoteToBlocks(markdown: string): BlockNode[] {
-  const lines = markdown.split("\n");
+  const lines = repairCodeFences(markdown).split("\n");
   const blocks: BlockNode[] = [];
   const push = (block: BlockObjectRequest) => blocks.push(leaf(block));
   let index = 0;

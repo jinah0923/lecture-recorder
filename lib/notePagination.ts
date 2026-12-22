@@ -10,7 +10,7 @@
 // <details> block, and never between a bullet and its indented sub-bullets.
 
 import { displayMathFenceClose, matchDisplayMathLine } from "@/lib/inlineMath";
-import { isCodeFence, parseListLine } from "@/lib/noteBlocks";
+import { isCodeFence, parseListLine, repairCodeFences } from "@/lib/noteBlocks";
 
 // Character-count based (not a fixed section count) so a page holds roughly
 // a consistent amount of reading regardless of how verbose each section is.
@@ -74,7 +74,7 @@ function splitRange(range: Range, isBreak: (index: number) => boolean): Range[] 
 }
 
 export function splitIntoSections(markdown: string): string[] {
-  const lines = markdown.split("\n");
+  const lines = repairCodeFences(markdown).split("\n");
   const inBlock = scanBlocks(lines);
   const text = (range: Range) => lines.slice(range.start, range.end).join("\n");
   const isHeading = (pattern: RegExp) => (index: number) => !inBlock[index] && pattern.test(lines[index].trim());

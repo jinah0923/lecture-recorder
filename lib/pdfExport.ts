@@ -20,6 +20,7 @@ import {
   parseListLine,
   readCodeFence,
   readMatchingRun,
+  repairCodeFences,
 } from "@/lib/noteBlocks";
 import type { ListLine, ListNode } from "@/lib/noteBlocks";
 import type { ChecklistItem, TranscriptSegment } from "@/lib/types";
@@ -297,7 +298,7 @@ function renderListHtml(nodes: ListNode[], depth: number): string {
 }
 
 export function renderMarkdownToHtml(markdown: string, slideImages?: Map<number, string>): string {
-  const lines = markdown.split("\n");
+  const lines = repairCodeFences(markdown).split("\n");
   const blocks: string[] = [];
   let listBuffer: ListLine[] = [];
   let index = 0;

@@ -28,12 +28,88 @@ export function isCodeFence(line: string): boolean {
   return /^```/.test(line.trim());
 }
 
+function fenceLanguage(line: string): string {
+  return line.trim().slice(3).trim().split(/\s+/)[0].toLowerCase();
+}
+
+// A note heading — never part of a diagram or code sample, so a fence still
+// open when one appears was left unclosed by the AI.
+const NOTE_HEADING = /^#{2,6}\s/;
+
+// Fence mistakes the AI makes that otherwise swallow the rest of the note
+// into one monospace code panel (raw tables, "###", "<mark>" on screen, cut
+// off on the right):
+//  - the note (or a section) wrapped in ```markdown / ```md — those fences
+//    are dropped so their contents render as the note they are;
+//  - a fence left open — closed just before the next note heading (a
+//    ```mermaid block at its first blank line, since diagrams have none), or
+//    before the next fence that opens a block of its own;
+//  - a stray bare ``` with nothing to close (e.g. the end of a dropped
+//    ```markdown wrapper) — dropped.
+// Applied by every renderer (screen, pagination, PDF, clipboard, Notion), so
+// notes already saved this way are fixed too. Returns the input unchanged
+// when it has no fences.
+export function repairCodeFences(markdown: string): string {
+  if (!markdown.includes("```")) return markdown;
+  const lines = markdown.split("\n");
+  const out: string[] = [];
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index];
+    if (!isCodeFence(line)) {
+      out.push(line);
+      index++;
+      continue;
+    }
+    const language = fenceLanguage(line);
+    if (language === "markdown" || language === "md") {
+      index++;
+      continue;
+    }
+    // Where this block ends: its closing (bare) fence, or the point where
+    // it was evidently left open.
+    let close = -1;
+    let stop = lines.length;
+    for (let cursor = index + 1; cursor < lines.length; cursor++) {
+      const candidate = lines[cursor];
+      if (isCodeFence(candidate)) {
+        if (fenceLanguage(candidate) === "") close = cursor;
+        else stop = cursor;
+        break;
+      }
+      if (NOTE_HEADING.test(candidate.trim())) {
+        stop = cursor;
+        break;
+      }
+    }
+    if (close !== -1) {
+      out.push(...lines.slice(index, close + 1));
+      index = close + 1;
+      continue;
+    }
+    if (language === "") {
+      // A bare fence with no partner closes nothing — drop it.
+      index++;
+      continue;
+    }
+    let end = stop;
+    if (language === "mermaid") {
+      const blank = lines.slice(index + 1, stop).findIndex((candidate) => !candidate.trim());
+      if (blank !== -1) end = index + 1 + blank;
+    }
+    while (end > index + 1 && !lines[end - 1].trim()) end--;
+    out.push(...lines.slice(index, end), "```");
+    index = end;
+  }
+  return out.join("\n");
+}
+
 // Consumes a fenced code block starting at `start` (the opening fence) and
 // returns its raw lines, its language (lowercased; "mermaid" for a diagram,
 // "" when none was given), plus the index just past the closing fence. An
 // unclosed fence runs to the end of the note.
 export function readCodeFence(lines: string[], start: number): { code: string; next: number; language: string } {
-  const language = lines[start].trim().slice(3).trim().split(/\s+/)[0].toLowerCase();
+  const language = fenceLanguage(lines[start]);
   const body: string[] = [];
   let cursor = start + 1;
   while (cursor < lines.length && !isCodeFence(lines[cursor])) {
@@ -141,7 +217,7 @@ export function toNotionPasteMarkdown(markdown: string): string {
   const out: string[] = [];
   const stack: number[] = [];
   let inFence = false;
-  const lines = markdown.split("\n");
+  const lines = repairCodeFences(markdown).split("\n");
   for (let index = 0; index < lines.length; index++) {
     const rawLine = lines[index];
     // Blank lines inside a list (see indentedListAfterBlank) are dropped so

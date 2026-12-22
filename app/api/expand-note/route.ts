@@ -9,6 +9,7 @@ import {
 } from "@/lib/gemini";
 import type { Part } from "@google/genai";
 import {
+  CODE_FENCE_RULE,
   EQUATION_FORMAT_RULE,
   GREEK_LETTER_RULE,
   HEADING_DEPTH_RULE,
@@ -314,6 +315,7 @@ export async function POST(request: Request) {
     GREEK_LETTER_RULE,
     JOURNAL_ENTRY_RULE,
     MERMAID_DIAGRAM_RULE,
+    CODE_FENCE_RULE,
   ]
     .filter(Boolean)
     .join(" ");

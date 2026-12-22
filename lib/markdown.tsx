@@ -22,6 +22,7 @@ import {
   parseListLine,
   readCodeFence,
   readMatchingRun,
+  repairCodeFences,
 } from "@/lib/noteBlocks";
 import type { ListLine, ListNode } from "@/lib/noteBlocks";
 
@@ -289,7 +290,7 @@ function renderListNodes(nodes: ListNode[], keyPrefix: string): ReactNode[] {
 }
 
 export function renderMarkdown(markdown: string, slideImages?: Map<number, string>): ReactNode {
-  const lines = markdown.split("\n");
+  const lines = repairCodeFences(markdown).split("\n");
   const blocks: ReactNode[] = [];
   let listBuffer: ListLine[] = [];
   let index = 0;
@@ -331,7 +332,7 @@ export function renderMarkdown(markdown: string, slideImages?: Map<number, strin
       blocks.push(
         <pre
           key={index}
-          className="my-3 overflow-x-auto rounded-lg border border-slate-200 bg-slate-100 px-4 py-3 font-mono text-[13px] font-semibold leading-relaxed text-zinc-800 dark:border-zinc-700 dark:bg-zinc-800/70 dark:text-zinc-100"
+          className="my-3 whitespace-pre-wrap break-words rounded-lg border border-slate-200 bg-slate-100 px-4 py-3 font-mono text-[13px] font-semibold leading-relaxed text-zinc-800 dark:border-zinc-700 dark:bg-zinc-800/70 dark:text-zinc-100"
         >
           <code>{code}</code>
         </pre>,

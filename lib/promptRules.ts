@@ -169,6 +169,21 @@ export const NESTED_LIST_RULE = [
     "목록이 끊겨 하위 불릿이 상위와 같은 레벨로 표시됩니다.",
 ].join("\n");
 
+// Pages were coming out as one raw monospace panel (tables, "###", "<mark>"
+// unrendered, cut off on the right): the AI had wrapped note text in
+// ```markdown or left a fence open, swallowing everything after it. The
+// renderers repair this too (repairCodeFences in lib/noteBlocks.ts) — this is
+// the first line of defence. Shared with the deep-dive writer.
+export const CODE_FENCE_RULE = [
+  "[코드 블록(```) 사용 제한 — 노트가 깨지지 않게] 노트 본문·표·제목(`##`/`###`)·인용(`>`)·콜아웃은 절대 코드 블록으로 " +
+    "감싸지 마세요. 특히 ```markdown, ```md, ```text로 노트 전체나 일부를 감싸는 것은 금지입니다 — 감싼 부분이 서식 없이 " +
+    "원문 그대로 노출됩니다.",
+  "- 코드 블록은 ```mermaid 다이어그램(과 강의에 실제로 나온 프로그램 코드)에만 쓰고, 연 블록은 내용이 끝나는 바로 다음 " +
+    "줄에서 반드시 단독 줄 ``` 로 닫으세요. 닫지 않은 블록은 그 뒤의 노트 전체를 삼켜 버립니다.",
+  "- 표(`|`)·제목(`#`)·인용(`>`) 줄은 줄 맨 앞에서 시작하세요 — 앞에 공백을 넣어 들여쓰지 마세요(하위 불릿의 들여쓰기는 " +
+    "[불릿 계층 구조] 규칙대로 그대로 쓰세요).",
+].join("\n");
+
 // Diagrams in the lecture material (mind maps, flowcharts, hierarchies, cause
 // and effect figures) were being dropped as "[도식 참조]" or flattened into a
 // table. The note renderers draw ```mermaid blocks (components/MermaidDiagram.tsx,

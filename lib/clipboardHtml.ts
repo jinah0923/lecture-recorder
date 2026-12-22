@@ -25,6 +25,7 @@ import {
   parseListLine,
   readCodeFence,
   readMatchingRun,
+  repairCodeFences,
 } from "@/lib/noteBlocks";
 import type { ListLine, ListNode } from "@/lib/noteBlocks";
 
@@ -109,7 +110,7 @@ const SLIDE_IMAGE_PATTERN = /^!\[[^\]]*\]\(slide_(\d+)\)$/;
 const IMAGE_PATTERN = /^!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)$/;
 
 export function markdownToClipboardHtml(markdown: string): string {
-  const lines = markdown.split("\n");
+  const lines = repairCodeFences(markdown).split("\n");
   const blocks: string[] = [];
   let list: ListLine[] = [];
   const flushList = () => {
